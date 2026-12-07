@@ -11,13 +11,20 @@
  *   - one aligned `<status> <gate> (N.Ns)` line per gate
  *   - a one-line tally on success
  *   - on failure: the failing gate names plus parsed failure signatures
- *     from the captured output — never the full log
+ *     from the captured output — never the full log — and how the gate
+ *     ended (exit code, signal, timeout or spawn error)
+ *   - output is streamed to a private temp file and digested with bounded
+ *     memory, so a gate may print any amount without being killed
  *   - opts.verbose streams every gate's full output instead
  *   - opts.bail stops at the first failing gate
  */
 
 import { spawnSync } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Ctx, GateSpec } from "./config.ts";
+import { type DigestResult, digestFile, digestText } from "./lib/output-digest.ts";
 import { loadScripts } from "./lib/pkg.ts";
 
 /**
@@ -48,25 +55,20 @@ export function formatGateLine(
   return `${mark} ${gate.padEnd(width)} (${seconds.toFixed(1)}s)`;
 }
 
-const SIGNATURE_RE =
-  /error TS\d+|: error |^error:|^✗ |^✖|^× |^FAIL\b|^Error: |\bAssertionError\b|\bbelow floor\b|\berror\b.*\bbudget\b|exceeds? .*budget|\[error\]|Code style issues/i;
-const MAX_SIGNATURE_LINES = 50;
-const TAIL_FALLBACK_LINES = 25;
-
 /**
  * Pull the failure-relevant lines out of a gate's captured output: known
  * failure signatures (tsc/eslint/vitest errors, prettier style
  * complaints, budget-ratchet violations) when present, otherwise the tail
- * of the output.
+ * of the output. Lines are ANSI-stripped and matched with or without a
+ * turbo `<package>:<task>: ` prefix.
  */
 export function extractFailureSignatures(output: string): string[] {
-  const lines = output.split("\n");
-  const matched = lines.filter((l) => SIGNATURE_RE.test(l.trim()));
-  if (matched.length > 0) return matched.slice(0, MAX_SIGNATURE_LINES);
-  return lines.filter((l) => l.trim() !== "").slice(-TAIL_FALLBACK_LINES);
+  return failureLines(digestText(output));
 }
 
-const SCORE_PREFIX = "SCORE:";
+function failureLines(digest: DigestResult): string[] {
+  return digest.signatures.length > 0 ? digest.signatures : digest.tail;
+}
 
 /**
  * Ratchet gates announce a one-line headline metric by printing a
@@ -75,12 +77,7 @@ const SCORE_PREFIX = "SCORE:";
  * only — verbose streams the gate output directly.
  */
 export function extractScores(output: string): string[] {
-  return output
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.startsWith(SCORE_PREFIX))
-    .map((l) => l.slice(SCORE_PREFIX.length).trim())
-    .filter((l) => l.length > 0);
+  return digestText(output).scores;
 }
 
 /** Render the success `Scores:` block from collected score strings of the
@@ -100,21 +97,98 @@ export function formatScoresBlock(scores: string[]): string[] {
   return out;
 }
 
-export type GateResult = { gate: string; ok: boolean; seconds: number; output: string };
+export type GateResult = {
+  gate: string;
+  ok: boolean;
+  seconds: number;
+  /** Bounded, normalized excerpt of the gate's output — never the full log. */
+  output: string;
+  /** Failure signatures (or the output tail when none matched). */
+  failureLines: string[];
+  /** Matching signature lines beyond those kept in `failureLines`. */
+  omittedSignatures: number;
+  /** `SCORE:` payloads the gate printed. */
+  scores: string[];
+  /** Why the gate failed (exit code, signal, timeout, spawn error); null on success. */
+  exit: string | null;
+};
 
+type ProcOutcome = { status: number | null; signal: NodeJS.Signals | null; error?: Error };
+
+/** Describe how a gate process ended, or null when it succeeded. */
+export function describeExit(proc: ProcOutcome): string | null {
+  if (proc.error) {
+    const code = (proc.error as NodeJS.ErrnoException).code;
+    if (code === "ETIMEDOUT") return `timed out${proc.signal ? ` (killed with ${proc.signal})` : ""}`;
+    return `spawn error: ${proc.error.message}`;
+  }
+  if (proc.signal) return `terminated by signal ${proc.signal}`;
+  if (proc.status !== 0) return `exited with code ${proc.status ?? "unknown"}`;
+  return null;
+}
+
+/**
+ * Run one gate. Quiet mode sends stdout and stderr straight to a file in a
+ * private temp directory (no pipe buffer, so arbitrarily large output can
+ * neither overflow nor deadlock), digests it incrementally with bounded
+ * memory, and always removes the directory. Verbose mode inherits stdio.
+ */
 function runGate(gate: string, ctx: Ctx, verbose: boolean): GateResult {
   const [cmd, ...runnerArgs] = ctx.config.runner.split(/\s+/);
+  const args = [...runnerArgs, gate];
   const start = performance.now();
-  const proc = spawnSync(cmd ?? "pnpm", [...runnerArgs, gate], {
-    cwd: ctx.repoRoot,
-    stdio: verbose ? "inherit" : "pipe",
-    encoding: "utf8",
-    env: process.env,
-  });
-  const seconds = (performance.now() - start) / 1000;
-  const errNote = proc.error ? `\nspawn error: ${proc.error.message}` : "";
-  const output = verbose ? errNote.trim() : `${proc.stdout ?? ""}\n${proc.stderr ?? ""}${errNote}`;
-  return { gate, ok: proc.status === 0 && !proc.error, seconds, output };
+
+  if (verbose) {
+    const proc = spawnSync(cmd ?? "pnpm", args, {
+      cwd: ctx.repoRoot,
+      stdio: "inherit",
+      env: process.env,
+    });
+    const exit = describeExit(proc);
+    const seconds = (performance.now() - start) / 1000;
+    return result(gate, seconds, exit, { failureLines: [], omittedSignatures: 0, scores: [] });
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "repo-gates-check-all-"));
+  try {
+    const logPath = join(dir, "output.log");
+    const fd = openSync(logPath, "w", 0o600);
+    let proc: ProcOutcome;
+    try {
+      proc = spawnSync(cmd ?? "pnpm", args, {
+        cwd: ctx.repoRoot,
+        stdio: ["ignore", fd, fd],
+        env: process.env,
+      });
+    } finally {
+      closeSync(fd);
+    }
+    const seconds = (performance.now() - start) / 1000;
+    const exit = describeExit(proc);
+    const digest = digestFile(logPath);
+    const lines = failureLines(digest);
+    return result(gate, seconds, exit, {
+      failureLines: lines,
+      omittedSignatures: Math.max(0, digest.signatureCount - digest.signatures.length),
+      scores: digest.scores,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function result(
+  gate: string,
+  seconds: number,
+  exit: string | null,
+  parts: Pick<GateResult, "failureLines" | "omittedSignatures" | "scores">,
+): GateResult {
+  const output = [
+    ...parts.failureLines,
+    ...parts.scores.map((s) => `SCORE: ${s}`),
+    ...(exit ? [exit] : []),
+  ].join("\n");
+  return { gate, ok: exit === null, seconds, output, exit, ...parts };
 }
 
 export type CheckAllOptions = { verbose?: boolean; bail?: boolean };
@@ -144,7 +218,7 @@ export function runCheckAll(ctx: Ctx, opts: CheckAllOptions = {}): number {
 
   if (failures.length === 0) {
     console.log(`\n${results.length}/${gates.length} gates passed (${totalSeconds.toFixed(1)}s)`);
-    const scores = results.flatMap((r) => extractScores(r.output));
+    const scores = results.flatMap((r) => r.scores);
     for (const line of formatScoresBlock(scores)) console.log(line);
     return 0;
   }
@@ -153,7 +227,11 @@ export function runCheckAll(ctx: Ctx, opts: CheckAllOptions = {}): number {
   console.error(`\n${failures.length} gate(s) failed: ${failures.map((f) => f.gate).join(", ")}\n`);
   for (const f of failures) {
     console.error(`── ${f.gate} ──`);
-    for (const line of extractFailureSignatures(f.output)) console.error(`  ${line}`);
+    for (const line of f.failureLines) console.error(`  ${line}`);
+    if (f.omittedSignatures > 0) {
+      console.error(`  … ${f.omittedSignatures} more matching line(s) omitted`);
+    }
+    if (f.exit) console.error(`  ↳ ${f.exit}`);
     console.error(`  ↳ re-run: ${runner} ${f.gate}  (or CHECK_ALL_VERBOSE=1 ${runner} check:all)`);
   }
   return 1;

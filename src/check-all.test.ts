@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -132,5 +132,189 @@ describe("extractFailureSignatures", () => {
     const out = extractFailureSignatures(lines.join("\n"));
     expect(out).toHaveLength(25);
     expect(out.at(-1)).toBe("line 39");
+  });
+});
+
+describe("extractFailureSignatures normalization", () => {
+  it("matches ANSI-coloured and turbo-prefixed failures and strips escapes", () => {
+    const out = extractFailureSignatures(
+      [
+        "\u001b[2mweb:test: \u001b[22m \u001b[31mFAIL\u001b[39m src/a.test.ts > adds",
+        "@acme/ui:lint: \u001b[31m✖\u001b[39m 3 problems",
+        "api:build: compiled",
+      ].join("\r\n"),
+    );
+    expect(out).toEqual(["web:test:  FAIL src/a.test.ts > adds", "@acme/ui:lint: ✖ 3 problems"]);
+  });
+});
+
+describe("runCheckAll with large and abnormal gate output", () => {
+  const MIB = 1024 * 1024;
+  // A synthetic gate CLI: `node gate.mjs <gate>` behaves per gate name.
+  const GATE_SCRIPT = `
+const gate = process.argv[2];
+const line = "x".repeat(1023) + "\\n";
+function flood(stream, mib) {
+  return new Promise((resolve) => {
+    let left = mib * 1024;
+    const pump = () => {
+      while (left > 0) {
+        left--;
+        if (!stream.write(line)) return stream.once("drain", pump);
+      }
+      resolve();
+    };
+    pump();
+  });
+}
+const both = (mib) => Promise.all([flood(process.stdout, mib), flood(process.stderr, mib)]);
+if (gate === "big-pass") {
+  await both(3);
+  process.stdout.write("SCORE: big — 6 MiB ok\\n");
+} else if (gate === "big-fail") {
+  await both(3);
+  process.stderr.write("\\u001b[31mweb:test: \\u001b[0m FAIL  src/huge.test.ts > breaks\\n");
+  process.stdout.write("@acme/ui:typecheck: src/a.ts(1,1): error TS2322: bad\\n");
+  process.exitCode = 3;
+} else if (gate === "signal") {
+  await both(1.5);
+  process.kill(process.pid, "SIGTERM");
+  await new Promise((r) => setTimeout(r, 5000));
+} else if (gate === "quiet-fail") {
+  process.exitCode = 1;
+}
+`;
+
+  function withRepo(
+    gates: string[],
+    run: (ctx: { repoRoot: string; config: typeof DEFAULT_CONFIG }, tmp: string) => void,
+    runner?: string,
+  ): void {
+    const dir = mkdtempSync(join(tmpdir(), "repo-gates-big-"));
+    const tmp = join(dir, "tmp");
+    const prevTmp = process.env.TMPDIR;
+    try {
+      mkdirSync(tmp);
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: {} }));
+      writeFileSync(join(dir, "gate.mjs"), GATE_SCRIPT);
+      process.env.TMPDIR = tmp;
+      run(
+        {
+          repoRoot: dir,
+          config: {
+            ...DEFAULT_CONFIG,
+            runner: runner ?? `${process.execPath} ${join(dir, "gate.mjs")}`,
+            gates: gates.map((name) => ({ name, conditional: false })),
+          },
+        },
+        tmp,
+      );
+    } finally {
+      if (prevTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmp;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  function capture() {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    return {
+      out: () => log.mock.calls.map((c) => String(c[0])).join("\n"),
+      err: () => error.mock.calls.map((c) => String(c[0])).join("\n"),
+      restore: () => {
+        log.mockRestore();
+        error.mockRestore();
+      },
+    };
+  }
+
+  it("passes a gate that prints >1 MiB on both streams and keeps its score", () => {
+    withRepo(["big-pass"], (ctx, tmp) => {
+      const io = capture();
+      try {
+        expect(runCheckAll(ctx)).toBe(0);
+        expect(io.out()).toMatch(/✓ big-pass/);
+        expect(io.out()).toContain("big  6 MiB ok");
+        expect(readdirSync(tmp)).toEqual([]);
+      } finally {
+        io.restore();
+      }
+    });
+  }, 60_000);
+
+  it("fails a >1 MiB gate with normalized signatures, its exit code and bounded output", () => {
+    withRepo(["big-fail"], (ctx, tmp) => {
+      const io = capture();
+      try {
+        expect(runCheckAll(ctx)).toBe(1);
+        const err = io.err();
+        expect(err).toContain("web:test:  FAIL  src/huge.test.ts > breaks");
+        expect(err).toContain("@acme/ui:typecheck: src/a.ts(1,1): error TS2322: bad");
+        expect(err).toContain("↳ exited with code 3");
+        expect(err).not.toContain("\u001b");
+        expect(err).not.toMatch(/ENOBUFS/);
+        expect(err.length).toBeLessThan(10_000);
+        expect(readdirSync(tmp)).toEqual([]);
+      } finally {
+        io.restore();
+      }
+    });
+  }, 60_000);
+
+  it("reports a gate killed by a signal", () => {
+    withRepo(["signal"], (ctx) => {
+      const io = capture();
+      try {
+        expect(runCheckAll(ctx)).toBe(1);
+        expect(io.err()).toContain("↳ terminated by signal SIGTERM");
+      } finally {
+        io.restore();
+      }
+    });
+  }, 60_000);
+
+  it("reports a spawn failure and still removes its temp directory", () => {
+    withRepo(
+      ["quiet-fail"],
+      (ctx, tmp) => {
+        const io = capture();
+        try {
+          expect(runCheckAll(ctx)).toBe(1);
+          expect(io.err()).toMatch(/↳ spawn error: .*ENOENT/);
+          expect(readdirSync(tmp)).toEqual([]);
+        } finally {
+          io.restore();
+        }
+      },
+      "repo-gates-no-such-runner-binary run",
+    );
+  });
+
+  it("still stops at the first failure with bail", () => {
+    withRepo(["quiet-fail", "big-pass"], (ctx) => {
+      const io = capture();
+      try {
+        expect(runCheckAll(ctx, { bail: true })).toBe(1);
+        expect(io.out()).toMatch(/✗ quiet-fail/);
+        expect(io.out()).not.toMatch(/big-pass/);
+        expect(io.err()).toContain("↳ exited with code 1");
+      } finally {
+        io.restore();
+      }
+    });
+  });
+
+  it("reports the exit status in verbose mode without capturing output", () => {
+    withRepo(["quiet-fail"], (ctx, tmp) => {
+      const io = capture();
+      try {
+        expect(runCheckAll(ctx, { verbose: true })).toBe(1);
+        expect(io.err()).toContain("↳ exited with code 1");
+        expect(readdirSync(tmp)).toEqual([]);
+      } finally {
+        io.restore();
+      }
+    });
   });
 });
