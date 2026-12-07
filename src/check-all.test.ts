@@ -149,7 +149,6 @@ describe("extractFailureSignatures normalization", () => {
 });
 
 describe("runCheckAll with large and abnormal gate output", () => {
-  const MIB = 1024 * 1024;
   // A synthetic gate CLI: `node gate.mjs <gate>` behaves per gate name.
   const GATE_SCRIPT = `
 const gate = process.argv[2];
