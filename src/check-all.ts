@@ -115,9 +115,11 @@ export type GateResult = {
   scores: string[];
   /** `SCORE:` lines beyond those kept in `scores`. */
   omittedScores: number;
-  /** Set when the captured output could not be read back. */
+  /** Set when the captured output could not be read back; the gate then fails. */
   readError: string | null;
-  /** Why the gate failed (exit code, signal, timeout, spawn error); null on success. */
+  /** How a failed gate ended (exit code, signal, timeout, spawn error) — the
+   *  real status, which is `exited with code 0` when only the output was
+   *  unreadable; null on success. */
   exit: string | null;
 };
 
@@ -178,7 +180,7 @@ function runGate(gate: string, ctx: Ctx, verbose: boolean): GateResult {
       closeSync(fd);
     }
     const seconds = (performance.now() - start) / 1000;
-    const exit = describeExit(proc);
+    let exit = describeExit(proc);
     let digest: DigestResult;
     let readError: string | null = null;
     try {
@@ -187,6 +189,9 @@ function runGate(gate: string, ctx: Ctx, verbose: boolean): GateResult {
       // The gate's own outcome still stands; say why its output is missing.
       readError = `could not read gate output: ${err instanceof Error ? err.message : String(err)}`;
       digest = digestText(readError);
+      // Lost output fails the gate even when the process exited 0: its
+      // result cannot be checked. Keep the real status visible.
+      exit ??= "exited with code 0";
     }
     return result(gate, seconds, exit, {
       failureLines: failureLines(digest),
@@ -212,7 +217,7 @@ function result(
     ...parts.scores.map((s) => `SCORE: ${s}`),
     ...(exit ? [exit] : []),
   ].join("\n");
-  return { gate, ok: exit === null, seconds, output, exit, ...parts };
+  return { gate, ok: exit === null && parts.readError === null, seconds, output, exit, ...parts };
 }
 
 export type CheckAllOptions = { verbose?: boolean; bail?: boolean };
@@ -246,9 +251,6 @@ export function runCheckAll(ctx: Ctx, opts: CheckAllOptions = {}): number {
     for (const line of formatScoresBlock(scores)) console.log(line);
     for (const r of results.filter((x) => x.omittedScores > 0)) {
       console.log(`  … ${r.omittedScores} more score line(s) from ${r.gate} omitted`);
-    }
-    for (const r of results.filter((x) => x.readError)) {
-      console.log(`  ! ${r.gate}: ${r.readError}`);
     }
     return 0;
   }

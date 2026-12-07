@@ -210,13 +210,13 @@ if (gate === "big-pass") {
   process.exitCode = 1;
 } else if (gate === "many-scores") {
   for (let i = 0; i < 101; i++) process.stdout.write("SCORE: s" + i + " — " + i + "\\n");
-} else if (gate === "read-error") {
+} else if (gate.startsWith("read-error-")) {
   const { readdirSync, unlinkSync } = await import("node:fs");
   const { join } = await import("node:path");
   const tmp = process.env.TMPDIR;
   const own = readdirSync(tmp).find((d) => d.startsWith("repo-gates-check-all-"));
   unlinkSync(join(tmp, own, "output.log"));
-  process.exitCode = 1;
+  process.exitCode = Number(gate.slice("read-error-".length));
 }
 `;
 
@@ -323,19 +323,24 @@ if (gate === "big-pass") {
     });
   });
 
-  it("reports an unreadable capture file with the gate's real exit status", () => {
-    withRepo(["read-error"], (ctx, tmp) => {
-      const io = capture();
-      try {
-        expect(runCheckAll(ctx)).toBe(1);
-        expect(io.err()).toMatch(/could not read gate output: .*ENOENT/);
-        expect(io.err()).toContain("↳ exited with code 1");
-        expect(readdirSync(tmp)).toEqual([]);
-      } finally {
-        io.restore();
-      }
-    });
-  });
+  it.each([0, 1])(
+    "fails a gate whose capture file is unreadable and keeps its real exit %i",
+    (code) => {
+      withRepo([`read-error-${code}`], (ctx, tmp) => {
+        const io = capture();
+        try {
+          expect(runCheckAll(ctx)).toBe(1);
+          expect(io.out()).toMatch(new RegExp(`✗ read-error-${code}`));
+          expect(io.out()).not.toMatch(/gates passed/);
+          expect(io.err()).toMatch(/could not read gate output: .*ENOENT/);
+          expect(io.err()).toContain(`↳ exited with code ${code}`);
+          expect(readdirSync(tmp)).toEqual([]);
+        } finally {
+          io.restore();
+        }
+      });
+    },
+  );
 
   it("reports a gate killed by a signal", () => {
     withRepo(["signal"], (ctx) => {
