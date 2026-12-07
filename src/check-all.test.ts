@@ -1,9 +1,11 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type GateSpec } from "./config.ts";
 import {
+  describeExit,
   extractFailureSignatures,
   extractScores,
   formatGateLine,
@@ -94,6 +96,11 @@ describe("extractScores", () => {
     expect(extractScores(out)).toEqual(["coverage — lowest x 63.1% lines", "debt — 4 ok"]);
   });
 
+  it("returns every score from in-memory output", () => {
+    const out = Array.from({ length: 101 }, (_, i) => `SCORE: s${i} — ${i}`).join("\n");
+    expect(extractScores(out)).toHaveLength(101);
+  });
+
   it("returns nothing when a gate emits no score (binary gates)", () => {
     expect(extractScores("File-size guard ok.\n")).toEqual([]);
   });
@@ -132,6 +139,21 @@ describe("extractFailureSignatures", () => {
     const out = extractFailureSignatures(lines.join("\n"));
     expect(out).toHaveLength(25);
     expect(out.at(-1)).toBe("line 39");
+  });
+});
+
+describe("describeExit", () => {
+  it("describes a real timed-out process", () => {
+    const proc = spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {
+      stdio: "ignore",
+      timeout: 200,
+    });
+    expect(describeExit(proc)).toBe("timed out (killed with SIGTERM)");
+  });
+
+  it("is null only for a clean exit", () => {
+    expect(describeExit({ status: 0, signal: null })).toBeNull();
+    expect(describeExit({ status: 2, signal: null })).toBe("exited with code 2");
   });
 });
 
@@ -180,6 +202,20 @@ if (gate === "big-pass") {
   process.kill(process.pid, "SIGTERM");
   await new Promise((r) => setTimeout(r, 5000));
 } else if (gate === "quiet-fail") {
+  process.exitCode = 1;
+} else if (gate === "long-progress") {
+  for (let i = 0; i < 70; i++) process.stdout.write("x".repeat(1000));
+  await new Promise((r) => setTimeout(r, 20));
+  process.stdout.write("\\rFAIL actual failure\\n");
+  process.exitCode = 1;
+} else if (gate === "many-scores") {
+  for (let i = 0; i < 101; i++) process.stdout.write("SCORE: s" + i + " — " + i + "\\n");
+} else if (gate === "read-error") {
+  const { readdirSync, unlinkSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const tmp = process.env.TMPDIR;
+  const own = readdirSync(tmp).find((d) => d.startsWith("repo-gates-check-all-"));
+  unlinkSync(join(tmp, own, "output.log"));
   process.exitCode = 1;
 }
 `;
@@ -260,6 +296,46 @@ if (gate === "big-pass") {
       }
     });
   }, 60_000);
+
+  it("shows a failure printed after a carriage return following an overlong line", () => {
+    withRepo(["long-progress"], (ctx) => {
+      const io = capture();
+      try {
+        expect(runCheckAll(ctx)).toBe(1);
+        expect(io.err()).toContain("  FAIL actual failure");
+        expect(io.err()).not.toContain("xxxxxxxxxx");
+      } finally {
+        io.restore();
+      }
+    });
+  });
+
+  it("says how many scores were omitted rather than dropping them silently", () => {
+    withRepo(["many-scores"], (ctx) => {
+      const io = capture();
+      try {
+        expect(runCheckAll(ctx)).toBe(0);
+        expect(io.out()).toContain("s99  99");
+        expect(io.out()).toContain("… 1 more score line(s) from many-scores omitted");
+      } finally {
+        io.restore();
+      }
+    });
+  });
+
+  it("reports an unreadable capture file with the gate's real exit status", () => {
+    withRepo(["read-error"], (ctx, tmp) => {
+      const io = capture();
+      try {
+        expect(runCheckAll(ctx)).toBe(1);
+        expect(io.err()).toMatch(/could not read gate output: .*ENOENT/);
+        expect(io.err()).toContain("↳ exited with code 1");
+        expect(readdirSync(tmp)).toEqual([]);
+      } finally {
+        io.restore();
+      }
+    });
+  });
 
   it("reports a gate killed by a signal", () => {
     withRepo(["signal"], (ctx) => {

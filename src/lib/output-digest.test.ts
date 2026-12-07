@@ -59,6 +59,35 @@ describe("OutputDigest", () => {
     expect(out.bytes).toBe(80 * chunk.length + 28);
   });
 
+  it("keeps a failure written after a carriage return that follows an overlong line", () => {
+    const digest = new OutputDigest({ lineChars: 2000 });
+    digest.write("x".repeat(9000));
+    digest.write("\rFAIL actual failure\n");
+    const out = digest.finish();
+    expect(out.signatures).toEqual(["FAIL actual failure"]);
+    expect(out.tail).toEqual(["FAIL actual failure"]);
+  });
+
+  it("keeps the last non-empty redraw when the line ends with a carriage return", () => {
+    const digest = new OutputDigest({ lineChars: 100 });
+    for (let i = 0; i < 50; i++) digest.write(`${"p".repeat(1000)}\r`);
+    digest.write("\u001b[31m✖ 2 problems\u001b[39m\r");
+    digest.write("\u001b[0m\r\n");
+    expect(digest.finish().signatures).toEqual(["✖ 2 problems"]);
+  });
+
+  it("keeps the truncated redraw when nothing follows it", () => {
+    const out = digestText(`${"y".repeat(5000)}\r   \nnext`, { lineChars: 10 });
+    expect(out.tail).toEqual(["yyyyyyyyyy…", "next"]);
+  });
+
+  it("counts SCORE lines beyond the kept limit instead of dropping them silently", () => {
+    const lines = Array.from({ length: 101 }, (_, i) => `SCORE: s${i} — ${i}`);
+    const out = digestText(lines.join("\n"));
+    expect(out.scores).toHaveLength(100);
+    expect(out.scoreCount).toBe(101);
+  });
+
   it("decodes multi-byte characters split across chunks", () => {
     const digest = new OutputDigest();
     const bytes = Buffer.from("✖ broken\n");

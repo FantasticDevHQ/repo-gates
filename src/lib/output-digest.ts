@@ -26,6 +26,7 @@ const ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u0
 const TASK_PREFIX_RE = /^(?:@[\w.-]+\/)?[\w.-]+:[\w:.-]+: /;
 
 const SCORE_PREFIX = "SCORE:";
+const BREAK_RE = /[\r\n]/g;
 
 export type DigestLimits = {
   /** Matching failure-signature lines kept (the first N). */
@@ -50,8 +51,10 @@ export type DigestResult = {
   signatures: string[];
   /** How many lines matched in total (may exceed `signatures.length`). */
   signatureCount: number;
-  /** `SCORE:` payloads with the prefix removed. */
+  /** The first `SCORE:` payloads with the prefix removed. */
   scores: string[];
+  /** How many `SCORE:` lines there were in total (may exceed `scores.length`). */
+  scoreCount: number;
   /** The last non-empty lines, normalized for display. */
   tail: string[];
   /** Bytes of output read. */
@@ -92,10 +95,15 @@ export class OutputDigest {
   private readonly scores: string[] = [];
   private readonly tail: string[] = [];
   private signatureCount = 0;
+  private scoreCount = 0;
   private bytes = 0;
-  private carry = "";
-  /** The current line already exceeded the limit; drop text until newline. */
-  private overflowing = false;
+  // A line is split into carriage-return segments; like a terminal, only the
+  // last non-empty segment is kept. Memory is two bounded segments: the one
+  // being written and the last complete non-empty one.
+  private segment = "";
+  private segmentTruncated = false;
+  private lastSegment = "";
+  private lastSegmentTruncated = false;
 
   constructor(limits: Partial<DigestLimits> = {}) {
     this.limits = { ...DEFAULT_DIGEST_LIMITS, ...limits };
@@ -115,13 +123,12 @@ export class OutputDigest {
   /** Flush the last partial line and return the digest. */
   finish(): DigestResult {
     this.push(this.decoder.end());
-    if (this.carry !== "" || this.overflowing) this.line(this.carry, this.overflowing);
-    this.carry = "";
-    this.overflowing = false;
+    this.endLine();
     return {
       signatures: [...this.signatures],
       signatureCount: this.signatureCount,
       scores: [...this.scores],
+      scoreCount: this.scoreCount,
       tail: [...this.tail],
       bytes: this.bytes,
     };
@@ -129,24 +136,46 @@ export class OutputDigest {
 
   private push(text: string): void {
     let start = 0;
-    for (;;) {
-      const nl = text.indexOf("\n", start);
-      if (nl === -1) break;
-      if (!this.overflowing) this.carry += text.slice(start, nl);
-      this.line(this.carry, this.overflowing);
-      this.carry = "";
-      this.overflowing = false;
-      start = nl + 1;
+    while (start < text.length) {
+      BREAK_RE.lastIndex = start;
+      const m = BREAK_RE.exec(text);
+      const end = m ? m.index : text.length;
+      if (end > start) this.append(text.slice(start, end));
+      if (!m) break;
+      if (m[0] === "\r") this.endSegment();
+      else this.endLine();
+      start = end + 1;
     }
-    if (this.overflowing) return;
-    this.carry += text.slice(start);
-    // A line may be several MiB with no newline; keep a bounded prefix only.
-    // The slack leaves room for ANSI sequences stripped later.
+  }
+
+  /** Add text to the current segment, keeping a bounded prefix. The slack
+   *  over lineChars leaves room for ANSI sequences stripped later. */
+  private append(text: string): void {
+    if (this.segmentTruncated) return;
     const cap = this.limits.lineChars * 4;
-    if (this.carry.length > cap) {
-      this.carry = this.carry.slice(0, cap);
-      this.overflowing = true;
+    this.segment += text;
+    if (this.segment.length > cap) {
+      this.segment = this.segment.slice(0, cap);
+      this.segmentTruncated = true;
     }
+  }
+
+  private endSegment(): void {
+    if (stripAnsi(this.segment).trim() !== "") {
+      this.lastSegment = this.segment;
+      this.lastSegmentTruncated = this.segmentTruncated;
+    }
+    this.segment = "";
+    this.segmentTruncated = false;
+  }
+
+  private endLine(): void {
+    this.endSegment();
+    const raw = this.lastSegment;
+    const truncated = this.lastSegmentTruncated;
+    this.lastSegment = "";
+    this.lastSegmentTruncated = false;
+    if (raw !== "") this.line(raw, truncated);
   }
 
   private line(raw: string, truncated: boolean): void {
@@ -160,9 +189,12 @@ export class OutputDigest {
       if (this.signatures.length < this.limits.signatures) this.signatures.push(line.trim());
     }
     const bare = stripTaskPrefix(line);
-    if (bare.startsWith(SCORE_PREFIX) && this.scores.length < this.limits.scores) {
+    if (bare.startsWith(SCORE_PREFIX)) {
       const score = bare.slice(SCORE_PREFIX.length).trim();
-      if (score.length > 0) this.scores.push(score);
+      if (score.length > 0) {
+        this.scoreCount += 1;
+        if (this.scores.length < this.limits.scores) this.scores.push(score);
+      }
     }
     this.tail.push(line);
     if (this.tail.length > this.limits.tail) this.tail.shift();

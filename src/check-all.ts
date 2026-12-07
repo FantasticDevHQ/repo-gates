@@ -14,7 +14,10 @@
  *     from the captured output — never the full log — and how the gate
  *     ended (exit code, signal, timeout or spawn error)
  *   - output is streamed to a private temp file and digested with bounded
- *     memory, so a gate may print any amount without being killed
+ *     memory, so a gate may print any amount without being killed. The
+ *     temp file (not memory) grows with the gate's output until the gate
+ *     exits; it is removed when the gate finishes, but not if check:all
+ *     itself is killed mid-gate
  *   - opts.verbose streams every gate's full output instead
  *   - opts.bail stops at the first failing gate
  */
@@ -77,7 +80,8 @@ function failureLines(digest: DigestResult): string[] {
  * only — verbose streams the gate output directly.
  */
 export function extractScores(output: string): string[] {
-  return digestText(output).scores;
+  // The whole output is already in memory here, so keep every score.
+  return digestText(output, { scores: Number.POSITIVE_INFINITY }).scores;
 }
 
 /** Render the success `Scores:` block from collected score strings of the
@@ -107,8 +111,12 @@ export type GateResult = {
   failureLines: string[];
   /** Matching signature lines beyond those kept in `failureLines`. */
   omittedSignatures: number;
-  /** `SCORE:` payloads the gate printed. */
+  /** `SCORE:` payloads the gate printed (the first 100). */
   scores: string[];
+  /** `SCORE:` lines beyond those kept in `scores`. */
+  omittedScores: number;
+  /** Set when the captured output could not be read back. */
+  readError: string | null;
   /** Why the gate failed (exit code, signal, timeout, spawn error); null on success. */
   exit: string | null;
 };
@@ -146,7 +154,13 @@ function runGate(gate: string, ctx: Ctx, verbose: boolean): GateResult {
     });
     const exit = describeExit(proc);
     const seconds = (performance.now() - start) / 1000;
-    return result(gate, seconds, exit, { failureLines: [], omittedSignatures: 0, scores: [] });
+    return result(gate, seconds, exit, {
+      failureLines: [],
+      omittedSignatures: 0,
+      scores: [],
+      omittedScores: 0,
+      readError: null,
+    });
   }
 
   const dir = mkdtempSync(join(tmpdir(), "repo-gates-check-all-"));
@@ -165,12 +179,21 @@ function runGate(gate: string, ctx: Ctx, verbose: boolean): GateResult {
     }
     const seconds = (performance.now() - start) / 1000;
     const exit = describeExit(proc);
-    const digest = digestFile(logPath);
-    const lines = failureLines(digest);
+    let digest: DigestResult;
+    let readError: string | null = null;
+    try {
+      digest = digestFile(logPath);
+    } catch (err) {
+      // The gate's own outcome still stands; say why its output is missing.
+      readError = `could not read gate output: ${err instanceof Error ? err.message : String(err)}`;
+      digest = digestText(readError);
+    }
     return result(gate, seconds, exit, {
-      failureLines: lines,
+      failureLines: failureLines(digest),
       omittedSignatures: Math.max(0, digest.signatureCount - digest.signatures.length),
       scores: digest.scores,
+      omittedScores: Math.max(0, digest.scoreCount - digest.scores.length),
+      readError,
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -181,7 +204,8 @@ function result(
   gate: string,
   seconds: number,
   exit: string | null,
-  parts: Pick<GateResult, "failureLines" | "omittedSignatures" | "scores">,
+  parts: Pick<GateResult, "failureLines" | "omittedSignatures" | "scores" | "omittedScores" | "readError"
+  >,
 ): GateResult {
   const output = [
     ...parts.failureLines,
@@ -220,6 +244,12 @@ export function runCheckAll(ctx: Ctx, opts: CheckAllOptions = {}): number {
     console.log(`\n${results.length}/${gates.length} gates passed (${totalSeconds.toFixed(1)}s)`);
     const scores = results.flatMap((r) => r.scores);
     for (const line of formatScoresBlock(scores)) console.log(line);
+    for (const r of results.filter((x) => x.omittedScores > 0)) {
+      console.log(`  … ${r.omittedScores} more score line(s) from ${r.gate} omitted`);
+    }
+    for (const r of results.filter((x) => x.readError)) {
+      console.log(`  ! ${r.gate}: ${r.readError}`);
+    }
     return 0;
   }
 
