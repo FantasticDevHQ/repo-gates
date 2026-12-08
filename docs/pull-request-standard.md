@@ -177,9 +177,10 @@ The workflow grants explicit contents-read, PR-write, issue-write, and status-wr
 permissions to fetch metadata/files, update feedback, and publish statuses.
 It runs trusted base-branch scripts only, with no PR code execution or
 dependency installation. It publishes the status on the PR head SHA explicitly,
-so metadata edits can clear a failure without another commit. Operators can use
-the workflow's manual PR-number input to revalidate existing PRs or retry an API
-failure. Run `pnpm run test:standard` to test the validator and bot behavior.
+so metadata edits can clear a failure without another commit. To revalidate a PR
+or retry an API failure, re-run its existing `pull_request_target` run; do not
+dispatch this workflow by hand. Run `pnpm run test:standard` to test the validator
+and bot behavior.
 
 Metadata bodies accept LF, CRLF and lone CR line endings. If the metadata API or
 feedback update fails after the head is known, the enforcer attempts a failure
@@ -187,4 +188,54 @@ status and rethrows the original error even if status publication also fails.
 
 ## CI and status checks
 
-The pull_request_target workflow checks out the trusted base SHA and never installs or executes PR-head code with its write token. Full tests execute separately with read-only permissions, and CI validates the actual PR metadata with `scripts/verify-pr-metadata.mjs`. A PR that changes the validator cannot activate it through its own automatic metadata run; a maintainer can dispatch the workflow from the PR branch with its `pull_request_number` input, and after merge validate real metadata with workflow_dispatch from `main`. Configure required status protection separately where supported.
+The pull_request_target workflow checks out the trusted base SHA and never installs or executes PR-head code with its write token. Full tests execute separately with read-only permissions, and CI validates the actual PR metadata with `scripts/verify-pr-metadata.mjs`. A PR that changes the validator cannot activate it through its own automatic metadata run; the change takes effect after merge. Never dispatch the workflow from a PR or other unmerged branch: a dispatch runs that branch's code with the write token. Configure required status protection separately where supported.
+
+## Actions policies for pull_request_target
+
+`PR standard` and `PR standard re-run` run under two repository Actions policies,
+approved by the owner and applied on 2026-12-08 (FORG-195). Each is active and
+allows only `pull_request_target`:
+
+| Policy ID | Workflow file                              |
+| --------- | ------------------------------------------ |
+| 26644     | `.github/workflows/pr-standard.yml`        |
+| 26645     | `.github/workflows/pr-standard-rerun.yml`  |
+
+If either file is renamed, update its policy. The policy for `pr-standard.yml`
+also refuses the `workflow_dispatch` trigger that the file still declares. That
+refusal is intentional.
+
+Verified on 2026-12-08 with a description edit on PR #44 at head `de7b01b`:
+
+- [`PR standard` run 47978091886](https://github.com/FantasticDevHQ/repo-gates/actions/runs/47978091886)
+  succeeded and posted a success status on that head.
+- [`PR standard re-run` 47978091981](https://github.com/FantasticDevHQ/repo-gates/actions/runs/47978091981)
+  succeeded and re-ran
+  [`Org PR standard` 47976945378](https://github.com/FantasticDevHQ/repo-gates/actions/runs/47976945378),
+  which passed on attempt 3.
+- Manual dispatch was refused from
+  [`main`](https://github.com/FantasticDevHQ/repo-gates/actions/runs/47978116192)
+  and from
+  [one other branch](https://github.com/FantasticDevHQ/repo-gates/actions/runs/47978119357).
+
+Limits:
+
+- The repository's checklist rule requires an acceptance checklist to be present
+  with at least one checkbox item. It does not require any box to be ticked.
+- The `PR standard` status is not a required check, so a failing one does not
+  block a merge. `Org PR standard` does not have the checklist rule.
+- Refusal of manual dispatch is shown for those two refs only. Behavior on other
+  refs, and for workflow paths the policies do not match, is not proven.
+- `PR standard re-run` holds `actions: write` and runs a script from
+  FantasticDevHQ/.github at its moving `main` branch, which stays trusted.
+
+### History: blocked runs on 2026-12-07 and 2026-12-08
+
+Before these policies, GitHub's
+[default policy for `pull_request_target`](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+blocked that event on this public repository. From 2026-12-07 22:10 UTC until the
+policies were applied on 2026-12-08 03:17 UTC, observed runs of both workflows
+ended in `startup_failure` with no jobs or logs. The reason appeared only as an
+annotation on the run's web page, for example
+[run 47971695178](https://github.com/FantasticDevHQ/repo-gates/actions/runs/47971695178).
+No source change could lift the block.
