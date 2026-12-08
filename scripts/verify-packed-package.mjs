@@ -363,6 +363,9 @@ function installConsumer(tarball, root) {
   );
   const userconfig = join(root, "npmrc");
   writeFileSync(userconfig, "");
+  // npm writes caches (e.g. node-compile-cache) under TMPDIR; keep them in the owned root.
+  const npmTmp = join(root, "npm-tmp");
+  mkdirSync(npmTmp);
   runOk(
     "npm",
     [
@@ -376,12 +379,14 @@ function installConsumer(tarball, root) {
       `--userconfig=${userconfig}`,
       tarball,
     ],
-    { cwd: consumer, env: cleanEnv() },
+    { cwd: consumer, env: cleanEnv({ TMPDIR: npmTmp }) },
   );
   return consumer;
 }
 
-async function verifyInstalled(consumer, packed, files) {
+async function verifyInstalled(root, consumer, packed, files) {
+  const binTmp = join(root, "bin-tmp");
+  mkdirSync(binTmp);
   const installed = join(consumer, "node_modules", ...packed.name.split("/"));
   if (lstatSync(installed).isSymbolicLink()) throw new Error(`${installed} is a symlink, not an installed copy`);
   const installedManifest = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
@@ -412,11 +417,11 @@ async function verifyInstalled(consumer, packed, files) {
     if (!target.startsWith(realInstalled)) throw new Error(`bin ${binName} points outside the installed copy`);
     if (!readFileSync(target, "utf8").startsWith("#!/usr/bin/env node")) throw new Error(`bin ${binName} has no node shebang`);
     if ((statSync(target).mode & 0o111) === 0) throw new Error(`bin ${binName} is not executable`);
-    const help = run(bin, ["--help"], { cwd: consumer, env: cleanEnv() });
+    const help = run(bin, ["--help"], { cwd: consumer, env: cleanEnv({ TMPDIR: binTmp }) });
     if (help.status !== 0 || !help.stdout.startsWith(`${binName} — `)) {
       throw new Error(`${binName} --help failed (${help.status}): ${help.stdout}${help.stderr}`);
     }
-    const bare = run(bin, [], { cwd: consumer, env: cleanEnv() });
+    const bare = run(bin, [], { cwd: consumer, env: cleanEnv({ TMPDIR: binTmp }) });
     if (bare.status !== 1 || !bare.stdout.includes("Usage:")) throw new Error(`${binName} without a command did not print usage and exit 1`);
     log(`PASS executable ${binName} --help (exit 0) and bare usage (exit 1) via node_modules/.bin`);
   }
@@ -565,7 +570,7 @@ async function main() {
     const { packed, files } = inspectTarball(tarball, source, root);
     verifyStaticControls(packed, files);
     const consumer = installConsumer(tarball, root);
-    const installed = await verifyInstalled(consumer, packed, files);
+    const installed = await verifyInstalled(root, consumer, packed, files);
     verifyCli(root, installed, packed);
     const { record, name } = provenance(tarball, packed);
     writeFileSync(join(args.packDir, "provenance.json"), `${JSON.stringify(record, null, 2)}\n`);
