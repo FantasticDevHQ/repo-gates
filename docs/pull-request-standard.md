@@ -177,9 +177,10 @@ The workflow grants explicit contents-read, PR-write, issue-write, and status-wr
 permissions to fetch metadata/files, update feedback, and publish statuses.
 It runs trusted base-branch scripts only, with no PR code execution or
 dependency installation. It publishes the status on the PR head SHA explicitly,
-so metadata edits can clear a failure without another commit. Operators can use
-the workflow's manual PR-number input to revalidate existing PRs or retry an API
-failure. Run `pnpm run test:standard` to test the validator and bot behavior.
+so metadata edits can clear a failure without another commit. To revalidate a PR
+or retry an API failure, re-run its existing `pull_request_target` run; do not
+dispatch this workflow by hand. Run `pnpm run test:standard` to test the validator
+and bot behavior.
 
 Metadata bodies accept LF, CRLF and lone CR line endings. If the metadata API or
 feedback update fails after the head is known, the enforcer attempts a failure
@@ -187,7 +188,7 @@ status and rethrows the original error even if status publication also fails.
 
 ## CI and status checks
 
-The pull_request_target workflow checks out the trusted base SHA and never installs or executes PR-head code with its write token. Full tests execute separately with read-only permissions, and CI validates the actual PR metadata with `scripts/verify-pr-metadata.mjs`. A PR that changes the validator cannot activate it through its own automatic metadata run; a maintainer can dispatch the workflow from the PR branch with its `pull_request_number` input, and after merge validate real metadata with workflow_dispatch from `main`. Configure required status protection separately where supported.
+The pull_request_target workflow checks out the trusted base SHA and never installs or executes PR-head code with its write token. Full tests execute separately with read-only permissions, and CI validates the actual PR metadata with `scripts/verify-pr-metadata.mjs`. A PR that changes the validator cannot activate it through its own automatic metadata run; the change takes effect after merge. Never dispatch the workflow from a PR or other unmerged branch: a dispatch runs that branch's code with the write token. Configure required status protection separately where supported.
 
 ## Blocked pull_request_target runs
 
@@ -197,7 +198,9 @@ blocks that event on public repositories. `PR standard` and `PR standard re-run`
 then end in `startup_failure` with no jobs or logs; the reason appears only as an
 annotation on the run's web page. Restoring them needs an owner-approved
 repository Actions policy for those two workflow files (FORG-195). A source
-change cannot lift the block.
+change cannot lift the block. The proposed policy allows only
+`pull_request_target`, so it also refuses the `workflow_dispatch` trigger that
+`pr-standard.yml` still declares. That refusal is intentional.
 
 While it applies:
 
@@ -205,7 +208,6 @@ While it applies:
   `Org PR standard` does not have this repository's rule, and CI `build` runs the
   pull request's own copy of the validator. The rule requires a checklist with at
   least one checkbox item; it does not require any box to be ticked.
-- To run the base-branch check by hand:
-  `gh workflow run pr-standard.yml --ref main -f pull_request_number=<number>`.
+- There is no manual substitute for that check; reviewers confirm the checklist.
 - After editing a title or description, re-run `Org PR standard` from the PR's
   Checks tab, or push a commit.
