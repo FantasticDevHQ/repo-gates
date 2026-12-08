@@ -1,6 +1,10 @@
 import { loadContext } from "../config.ts";
-import { runCheckAll } from "../check-all.ts";
+import { parseCheckAllArgs, runCheckAllAsync } from "../check-all.ts";
 
-const verbose = process.env.CHECK_ALL_VERBOSE === "1";
-const bail = process.argv.includes("--bail");
-process.exitCode = runCheckAll(loadContext(), { verbose, bail });
+const parsed = parseCheckAllArgs(process.argv.slice(2), process.env);
+if (parsed.error) {
+  console.error(parsed.error);
+  process.exitCode = 1;
+} else {
+  process.exitCode = await runCheckAllAsync(loadContext(), parsed.options);
+}

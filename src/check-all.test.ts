@@ -5,13 +5,18 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type GateSpec } from "./config.ts";
 import {
+  buildDependencyPlan,
   describeExit,
   extractFailureSignatures,
   extractScores,
   formatGateLine,
   formatScoresBlock,
+  formatSkippedLine,
+  parseCheckAllArgs,
   resolveGates,
   runCheckAll,
+  runCheckAllAsync,
+  selectGateSpecs,
 } from "./check-all.ts";
 
 const GATES: GateSpec[] = [
@@ -392,6 +397,376 @@ if (gate === "big-pass") {
         expect(runCheckAll(ctx, { verbose: true })).toBe(1);
         expect(io.err()).toContain("↳ exited with code 1");
         expect(readdirSync(tmp)).toEqual([]);
+      } finally {
+        io.restore();
+      }
+    });
+  });
+});
+
+describe("parseCheckAllArgs", () => {
+  it("parses defaults with empty argv and env", () => {
+    expect(parseCheckAllArgs([], {})).toEqual({
+      options: { verbose: false, bail: false },
+    });
+  });
+
+  it("parses --bail, --group, --only, --exclude, --concurrency / -j, and --", () => {
+    const parsed = parseCheckAllArgs(
+      [
+        "--",
+        "--bail",
+        "--group",
+        "policy,lint",
+        "--group=test",
+        "--only=lint,typecheck",
+        "--exclude",
+        "check:debt",
+        "-j",
+        "4",
+      ],
+      { CHECK_ALL_VERBOSE: "1", CHECK_ALL_CONCURRENCY: "2" },
+    );
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.options).toEqual({
+      verbose: true,
+      bail: true,
+      groups: ["policy", "lint", "test"],
+      only: ["lint", "typecheck"],
+      exclude: ["check:debt"],
+      concurrency: 4,
+    });
+  });
+
+  it("reads CHECK_ALL_CONCURRENCY when CLI does not pass -j/--concurrency", () => {
+    const parsed = parseCheckAllArgs([], { CHECK_ALL_CONCURRENCY: "3" });
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.options.concurrency).toBe(3);
+  });
+
+  it.each([
+    [["--unknown"], /unknown option/],
+    [["--group"], /requires a value/],
+    [["--group="], /requires a value/],
+    [["--only", "--bail"], /requires a value/],
+    [["--concurrency", "0"], />= 1/],
+    [["--concurrency=1.5"], /positive integer/],
+    [["-j", "abc"], /positive integer/],
+  ])("rejects invalid argv %j", (argv, pattern) => {
+    expect(parseCheckAllArgs(argv, {}).error).toMatch(pattern);
+  });
+
+  it("rejects invalid CHECK_ALL_CONCURRENCY", () => {
+    expect(parseCheckAllArgs([], { CHECK_ALL_CONCURRENCY: "0" }).error).toMatch(/>= 1/);
+  });
+});
+
+describe("selectGateSpecs", () => {
+  const manifest: GateSpec[] = [
+    { name: "check:size", conditional: false, group: "policy" },
+    { name: "lint", conditional: false, group: "lint" },
+    { name: "typecheck", conditional: false, group: "lint" },
+    { name: "check:deps", conditional: true, group: "optional" },
+    { name: "test", conditional: false, group: "test" },
+  ];
+  const resolved = manifest.filter((g) => !g.conditional);
+
+  it("filters by group, only, and exclude while preserving manifest order", () => {
+    const byGroup = selectGateSpecs(manifest, resolved, { groups: ["test", "policy"] });
+    expect(byGroup.error).toBeUndefined();
+    expect(byGroup.specs.map((g) => g.name)).toEqual(["check:size", "test"]);
+
+    const excluded = selectGateSpecs(manifest, resolved, {
+      groups: ["lint"],
+      exclude: ["lint"],
+    });
+    expect(excluded.error).toBeUndefined();
+    expect(excluded.specs.map((g) => g.name)).toEqual(["typecheck"]);
+
+    // Excluding a conditional gate that wasn't resolved is allowed.
+    const excludeCond = selectGateSpecs(manifest, resolved, { exclude: ["check:deps"] });
+    expect(excludeCond.error).toBeUndefined();
+    expect(excludeCond.specs.map((g) => g.name)).toEqual(["check:size", "lint", "typecheck", "test"]);
+  });
+
+  it("fails clearly on unknown group, unknown gate, skipped conditional --only, or empty result", () => {
+    expect(selectGateSpecs(manifest, resolved, { groups: ["bogus"] }).error).toMatch(
+      /unknown gate group\(s\): bogus/,
+    );
+    expect(selectGateSpecs(manifest, resolved, { groups: ["optional"] }).error).toMatch(
+      /no gates resolved for group\(s\): optional/,
+    );
+    expect(selectGateSpecs(manifest, resolved, { only: ["nope"] }).error).toMatch(
+      /unknown gate\(s\) in --only: nope/,
+    );
+    expect(selectGateSpecs(manifest, resolved, { only: ["check:deps"] }).error).toMatch(
+      /conditional and not defined/,
+    );
+    expect(selectGateSpecs(manifest, resolved, { exclude: ["nope"] }).error).toMatch(
+      /unknown gate\(s\) in --exclude: nope/,
+    );
+    expect(
+      selectGateSpecs(manifest, resolved, { groups: ["policy"], exclude: ["check:size"] }).error,
+    ).toMatch(/no gates selected/);
+  });
+});
+
+describe("buildDependencyPlan", () => {
+  it("keeps in-subset deps and ignores valid out-of-subset deps", () => {
+    const all: GateSpec[] = [
+      { name: "test", conditional: false, group: "test" },
+      { name: "check:coverage", conditional: false, group: "coverage", dependsOn: ["test"] },
+    ];
+    const plan = buildDependencyPlan(all, [all[1]!]);
+    expect(plan.error).toBeUndefined();
+    expect(plan.deps.get("check:coverage")).toEqual([]);
+  });
+
+  it("rejects unknown dependencies", () => {
+    const all: GateSpec[] = [
+      { name: "a", conditional: false, dependsOn: ["missing"] },
+    ];
+    expect(buildDependencyPlan(all, all).error).toMatch(/depends on unknown gate "missing"/);
+  });
+
+  it("detects self-cycles and multi-node cycles", () => {
+    const selfCycle: GateSpec[] = [{ name: "a", conditional: false, dependsOn: ["a"] }];
+    expect(buildDependencyPlan(selfCycle, selfCycle).error).toMatch(/cyclic gate dependency: a -> a/);
+
+    const cycle: GateSpec[] = [
+      { name: "a", conditional: false, dependsOn: ["b"] },
+      { name: "b", conditional: false, dependsOn: ["c"] },
+      { name: "c", conditional: false, dependsOn: ["a"] },
+    ];
+    expect(buildDependencyPlan(cycle, cycle).error).toMatch(/cyclic gate dependency: a -> b -> c -> a/);
+  });
+});
+
+describe("formatSkippedLine", () => {
+  it("formats skipped gates aligned to width", () => {
+    expect(formatSkippedLine("cov", ["test"], 8)).toBe("⊘ cov      (skipped: test failed)");
+  });
+});
+
+describe("runCheckAllAsync concurrency, groups, and dependsOn", () => {
+  const PARALLEL_GATE_SCRIPT = `
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const gate = process.argv[2];
+const stateDir = process.env.TEST_STATE_DIR;
+const logFile = join(stateDir, "events.log");
+const record = (ev) => appendFileSync(logFile, ev + "\\n");
+
+if (gate === "peer-a" || gate === "peer-b") {
+  const other = gate === "peer-a" ? "peer-b" : "peer-a";
+  writeFileSync(join(stateDir, gate + ".started"), "1");
+  record("start:" + gate);
+  const deadline = Date.now() + 3000;
+  while (!existsSync(join(stateDir, other + ".started"))) {
+    if (Date.now() > deadline) {
+      console.error("FAIL timed out waiting for concurrent peer " + other);
+      process.exit(1);
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  record("end:" + gate);
+  console.log("SCORE: " + gate + " — ok");
+} else if (gate === "slow-pass") {
+  record("start:" + gate);
+  await new Promise((r) => setTimeout(r, 80));
+  record("end:" + gate);
+  console.log("SCORE: first — 1");
+} else if (gate === "fast-pass") {
+  record("start:" + gate);
+  record("end:" + gate);
+  console.log("SCORE: second — 2");
+} else if (gate === "dep-child") {
+  record("start:" + gate);
+  record("end:" + gate);
+} else if (gate === "dep-grandchild") {
+  record("start:" + gate);
+  record("end:" + gate);
+} else if (gate === "fail-fast") {
+  record("start:" + gate);
+  console.error("FAIL boom");
+  record("end:" + gate);
+  process.exit(1);
+} else if (gate === "slow-inflight") {
+  record("start:" + gate);
+  await new Promise((r) => setTimeout(r, 120));
+  record("end:" + gate);
+} else if (gate === "never-run") {
+  record("start:" + gate);
+}
+`;
+
+  function withParallelRepo(
+    gates: GateSpec[],
+    fn: (
+      ctx: { repoRoot: string; config: typeof DEFAULT_CONFIG },
+      stateDir: string,
+      tmp: string,
+    ) => Promise<void> | void,
+  ): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), "repo-gates-par-"));
+    const stateDir = join(dir, "state");
+    const tmp = join(dir, "tmp");
+    const prevTmp = process.env.TMPDIR;
+    const prevState = process.env.TEST_STATE_DIR;
+    mkdirSync(stateDir);
+    mkdirSync(tmp);
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: {} }));
+    writeFileSync(join(dir, "gate.mjs"), PARALLEL_GATE_SCRIPT);
+    process.env.TMPDIR = tmp;
+    process.env.TEST_STATE_DIR = stateDir;
+    const ctx = {
+      repoRoot: dir,
+      config: {
+        ...DEFAULT_CONFIG,
+        runner: `${process.execPath} ${join(dir, "gate.mjs")}`,
+        gates,
+      },
+    };
+    return Promise.resolve()
+      .then(() => fn(ctx, stateDir, tmp))
+      .finally(() => {
+        if (prevTmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = prevTmp;
+        if (prevState === undefined) delete process.env.TEST_STATE_DIR;
+        else process.env.TEST_STATE_DIR = prevState;
+        rmSync(dir, { recursive: true, force: true });
+      });
+  }
+
+  function capture() {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    return {
+      out: () => log.mock.calls.map((c) => String(c[0])).join("\n"),
+      err: () => error.mock.calls.map((c) => String(c[0])).join("\n"),
+      restore: () => {
+        log.mockRestore();
+        error.mockRestore();
+      },
+    };
+  }
+
+  it("runs independent gates concurrently when concurrency > 1", async () => {
+    await withParallelRepo(
+      [
+        { name: "peer-a", conditional: false, group: "parallel" },
+        { name: "peer-b", conditional: false, group: "parallel" },
+      ],
+      async (ctx, _stateDir, tmp) => {
+        const io = capture();
+        try {
+          const code = await runCheckAllAsync(ctx, { concurrency: 2, groups: ["parallel"] });
+          expect(code).toBe(0);
+          expect(io.out()).toMatch(/2\/2 gates passed/);
+          expect(readdirSync(tmp)).toEqual([]);
+        } finally {
+          io.restore();
+        }
+      },
+    );
+  });
+
+  it("respects dependsOn ordering under concurrency and keeps manifest order in Scores", async () => {
+    const { readFileSync } = await import("node:fs");
+    await withParallelRepo(
+      [
+        { name: "slow-pass", conditional: false },
+        { name: "fast-pass", conditional: false },
+        { name: "dep-child", conditional: false, dependsOn: ["slow-pass"] },
+      ],
+      async (ctx, stateDir) => {
+        const io = capture();
+        try {
+          const code = await runCheckAllAsync(ctx, { concurrency: 3 });
+          expect(code).toBe(0);
+          const events = readFileSync(join(stateDir, "events.log"), "utf8").trim().split("\n");
+          expect(events.indexOf("end:slow-pass")).toBeLessThan(events.indexOf("start:dep-child"));
+          const out = io.out();
+          expect(out.indexOf("first   1")).toBeLessThan(out.indexOf("second  2"));
+        } finally {
+          io.restore();
+        }
+      },
+    );
+  });
+
+  it("cascade-skips dependents when a prerequisite fails without bail", async () => {
+    const { readFileSync } = await import("node:fs");
+    await withParallelRepo(
+      [
+        { name: "fail-fast", conditional: false },
+        { name: "dep-child", conditional: false, dependsOn: ["fail-fast"] },
+        { name: "dep-grandchild", conditional: false, dependsOn: ["dep-child"] },
+        { name: "fast-pass", conditional: false },
+      ],
+      async (ctx, stateDir) => {
+        const io = capture();
+        try {
+          const code = await runCheckAllAsync(ctx, { concurrency: 2 });
+          expect(code).toBe(1);
+          const events = readFileSync(join(stateDir, "events.log"), "utf8").trim().split("\n");
+          expect(events).toContain("start:fast-pass");
+          expect(events).not.toContain("start:dep-child");
+          expect(events).not.toContain("start:dep-grandchild");
+          expect(io.out()).toContain("⊘ dep-child");
+          expect(io.out()).toContain("⊘ dep-grandchild");
+          expect(io.err()).toContain("2 skipped: dep-child, dep-grandchild");
+        } finally {
+          io.restore();
+        }
+      },
+    );
+  });
+
+  it("stops scheduling queued gates on --bail while draining in-flight gates cleanly", async () => {
+    const { readFileSync } = await import("node:fs");
+    await withParallelRepo(
+      [
+        { name: "fail-fast", conditional: false },
+        { name: "slow-inflight", conditional: false },
+        { name: "never-run", conditional: false },
+      ],
+      async (ctx, stateDir, tmp) => {
+        const io = capture();
+        try {
+          const code = await runCheckAllAsync(ctx, { concurrency: 2, bail: true });
+          expect(code).toBe(1);
+          const events = readFileSync(join(stateDir, "events.log"), "utf8").trim().split("\n");
+          expect(events).toContain("end:slow-inflight");
+          expect(events).not.toContain("start:never-run");
+          expect(readdirSync(tmp)).toEqual([]);
+        } finally {
+          io.restore();
+        }
+      },
+    );
+  });
+
+  it("forces concurrency=1 in verbose mode", async () => {
+    await withParallelRepo([{ name: "fast-pass", conditional: false }], async (ctx) => {
+      const io = capture();
+      try {
+        const code = await runCheckAllAsync(ctx, { concurrency: 4, verbose: true });
+        expect(code).toBe(0);
+        expect(io.out()).toContain("verbose mode forces concurrency=1");
+      } finally {
+        io.restore();
+      }
+    });
+  });
+
+  it("rejects concurrency > 1 in sync runCheckAll", async () => {
+    await withParallelRepo([{ name: "fast-pass", conditional: false }], (ctx) => {
+      const io = capture();
+      try {
+        expect(runCheckAll(ctx, { concurrency: 2 })).toBe(1);
+        expect(io.err()).toContain("runCheckAllAsync");
       } finally {
         io.restore();
       }

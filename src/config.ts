@@ -22,6 +22,14 @@ export type GateSpec = {
    *  fails loudly. Consumers that replace the default manifest own that
    *  policy (for example, a coverage-backed test gate may replace `test`). */
   conditional: boolean;
+  /** Optional group name for CI fan-out (e.g. "policy", "lint", "test"),
+   *  selected via `check-all --group <name>`. */
+  group?: string;
+  /** Optional prerequisite gate names that must succeed before this gate
+   *  starts. Dependencies outside the selected gate subset (e.g. filtered out
+   *  by `--group`/`--only`/`--exclude` or skipped conditional gates) are
+   *  ignored so CI jobs can run groups independently. */
+  dependsOn?: string[];
 };
 
 export type RepoGatesConfig = {
