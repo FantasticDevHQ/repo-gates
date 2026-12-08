@@ -35,6 +35,39 @@ jobs:
       - name: Full repository checks
         run: pnpm run check:all
 
+      # FORG-192: pack what check:all just built, smoke-test the installed
+      # tarball in a private consumer, and keep it for reviewers. This CI
+      # tarball is pre-publication evidence; the release workflow rebuilds
+      # before publishing, so it is not claimed byte-identical to npm.
+      - name: Pack and smoke-test the packed package
+        id: packed
+        env:
+          PACK_DIR: ${{ runner.temp }}/repo-gates-pack
+          SMOKE_TMP: ${{ runner.temp }}/repo-gates-smoke-tmp
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          rm -rf "$PACK_DIR" "$SMOKE_TMP"
+          mkdir -p "$PACK_DIR" "$SMOKE_TMP"
+          pnpm pack --pack-destination "$PACK_DIR" | tee "$PACK_DIR/pack.log"
+          TMPDIR="$SMOKE_TMP" node scripts/verify-packed-package.mjs --pack-dir "$PACK_DIR" 2>&1 | tee "$PACK_DIR/smoke.log"
+          leftover="$(ls -A "$SMOKE_TMP")"
+          test -z "$leftover" || { echo "smoke left files in its TMPDIR: $leftover"; exit 1; }
+          { echo "### Packed package provenance"; echo '```json'; cat "$PACK_DIR/provenance.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain the packed tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.packed.outputs.artifact-name }}
+          path: |
+            ${{ runner.temp }}/repo-gates-pack/*.tgz
+            ${{ runner.temp }}/repo-gates-pack/provenance.json
+            ${{ runner.temp }}/repo-gates-pack/pack.log
+            ${{ runner.temp }}/repo-gates-pack/smoke.log
+          if-no-files-found: error
+          retention-days: 14
+
   repository-quality-gates:
     name: Repository quality gates
     needs: [build]
