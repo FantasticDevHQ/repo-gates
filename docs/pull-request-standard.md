@@ -1,7 +1,7 @@
 # Pull request standard
 
-Synced from FantasticDevHQ/oss-standards. The workflow, validator, enforcer and
-regression tests keep the canonical layout; the shared PR template comes from
+Synced from FantasticDevHQ/oss-standards. The validator and its regression tests
+keep the canonical layout; the shared PR template comes from
 [FantasticDevHQ/.github](https://github.com/FantasticDevHQ/.github/blob/main/.github/pull_request_template.md).
 Local changes add the acceptance-checklist requirement and the read-only CI
 validation of actual PR metadata.
@@ -166,25 +166,44 @@ PRs, identify the author and use `human-authored` as the session/thread ID.
 Include a session link when available; model/version, GitHub submitter, and a
 parent/delegating thread ID are useful optional fields. Record only known values.
 
-The `PR standard` workflow reads current PR metadata on opening, editing,
-reopening, pushes, and readiness for review. Invalid PRs receive a failing
-`PR standard` commit status and one bot comment listing corrections. Later runs
-update that comment; correcting the metadata changes it to a passing message.
-PRs remain open so authors can fix them. Configure required-status protection
-separately where supported. It does not replace code review or CI.
-
-The workflow grants explicit contents-read, PR-write, issue-write, and status-write
-permissions to fetch metadata/files, update feedback, and publish statuses.
-It runs trusted base-branch scripts only, with no PR code execution or
-dependency installation. It publishes the status on the PR head SHA explicitly,
-so metadata edits can clear a failure without another commit. Operators can use
-the workflow's manual PR-number input to revalidate existing PRs or retry an API
-failure. Run `pnpm run test:standard` to test the validator and bot behavior.
-
-Metadata bodies accept LF, CRLF and lone CR line endings. If the metadata API or
-feedback update fails after the head is known, the enforcer attempts a failure
-status and rethrows the original error even if status publication also fails.
+The organization-required `Org PR standard` check validates the title, sections,
+changed files and commits. It runs the validator from FantasticDevHQ/.github with
+a read-only token and lists every problem in its job summary. It does not replace
+code review or CI. Metadata bodies accept LF, CRLF and lone CR line endings. Run
+`pnpm run test:standard` to test this repository's validator.
 
 ## CI and status checks
 
-The pull_request_target workflow checks out the trusted base SHA and never installs or executes PR-head code with its write token. Full tests execute separately with read-only permissions, and CI validates the actual PR metadata with `scripts/verify-pr-metadata.mjs`. A PR that changes the validator cannot activate it through its own automatic metadata run; a maintainer can dispatch the workflow from the PR branch with its `pull_request_number` input, and after merge validate real metadata with workflow_dispatch from `main`. Configure required status protection separately where supported.
+Full tests execute separately with read-only permissions, and CI validates the actual PR metadata with `scripts/verify-pr-metadata.mjs`.
+
+### Retired repository `PR standard` workflow
+
+This repository no longer has its own `PR standard` workflow, `PR standard` commit
+status or bot comment (FORG-193). It duplicated `Org PR standard`, which the
+organization [forbids](https://github.com/FantasticDevHQ/.github/blob/main/docs/enforcement.md),
+and it had stopped running: GitHub's
+[default policy for `pull_request_target`](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+blocks that event on public repositories. A blocked run shows `startup_failure`
+with no jobs or logs; the reason appears only as an annotation on the run's web
+page.
+
+`Org PR standard` and `build` remain the required checks. Some behavior existed
+only in the retired workflow and has no replacement:
+
+- The acceptance-checklist rule is local to this repository. CI `build` still
+  enforces it, but runs the pull request's own copy of the validator, not the
+  base branch's, so reviewers must check changes to the validator.
+- The bot comment and `PR standard` status are gone; read the `Org PR standard`
+  job summary instead.
+- The manual PR-number dispatch is gone. To check an existing PR against the
+  organization rules, run `node scripts/pr-preflight.mjs --repo <this checkout>
+  --pr <number>` from a FantasticDevHQ/.github checkout.
+
+### `PR standard re-run`
+
+GitHub does not run ruleset-required workflows when only a title or description
+changes. `.github/workflows/pr-standard-rerun.yml` re-runs `Org PR standard` for
+that case, but it also uses `pull_request_target`, so the same default policy
+blocks it. Until an owner approves an Actions policy that allows it (FORG-195),
+re-run `Org PR standard` from the PR's Checks tab after editing the metadata, or
+push a commit.
