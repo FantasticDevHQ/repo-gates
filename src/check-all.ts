@@ -309,6 +309,8 @@ export function describeExit(proc: ProcOutcome): string | null {
   return null;
 }
 
+const CAPTURE_DIR_PREFIX = "repo-gates-check-all-";
+
 /**
  * Run one gate. Quiet mode sends stdout and stderr straight to a file in a
  * private temp directory (no pipe buffer, so arbitrarily large output can
@@ -337,7 +339,7 @@ function runGate(gate: string, ctx: Ctx, verbose: boolean): GateResult {
     });
   }
 
-  const dir = mkdtempSync(join(tmpdir(), "repo-gates-check-all-"));
+  const dir = mkdtempSync(join(tmpdir(), CAPTURE_DIR_PREFIX));
   try {
     const logPath = join(dir, "output.log");
     const fd = openSync(logPath, "w", 0o600);
@@ -450,7 +452,7 @@ async function runGateAsync(gate: string, ctx: Ctx, verbose: boolean): Promise<G
     });
   }
 
-  const dir = mkdtempSync(join(tmpdir(), "repo-gates-check-all-"));
+  const dir = mkdtempSync(join(tmpdir(), CAPTURE_DIR_PREFIX));
   try {
     const logPath = join(dir, "output.log");
     const fd = openSync(logPath, "w", 0o600);
@@ -601,6 +603,18 @@ function prepareRun(
     };
   }
 
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const gate of ctx.config.gates) {
+    if (seen.has(gate.name)) duplicates.add(gate.name);
+    else seen.add(gate.name);
+  }
+  if (duplicates.size > 0) {
+    return {
+      error: `check:all — duplicate gate name(s) in manifest: ${[...duplicates].join(", ")}`,
+    };
+  }
+
   const resolved = resolveGateSpecs(loadScripts(ctx.repoRoot), ctx.config.gates);
   if (resolved.length === 0) {
     return { error: "check:all — no gates resolved; check repo-gates.config.json" };
@@ -636,7 +650,7 @@ function renderSummary(
   );
   const failures = orderedResults.filter((r) => !r.ok);
 
-  if (failures.length === 0 && skipped.length === 0) {
+  if (failures.length === 0 && skipped.length === 0 && orderedResults.length === selected.length) {
     console.log(`\n${orderedResults.length}/${selected.length} gates passed (${totalSeconds.toFixed(1)}s)`);
     const scores = orderedResults.flatMap((r) => r.scores);
     for (const line of formatScoresBlock(scores)) console.log(line);
@@ -644,6 +658,13 @@ function renderSummary(
       console.log(`  … ${r.omittedScores} more score line(s) from ${r.gate} omitted`);
     }
     return 0;
+  }
+
+  if (failures.length === 0 && skipped.length === 0) {
+    console.error(
+      `\ncheck:all — incomplete run (${orderedResults.length}/${selected.length} gates completed)`,
+    );
+    return 1;
   }
 
   const skippedSuffix =
@@ -732,6 +753,10 @@ export async function runCheckAllAsync(ctx: Ctx, opts: CheckAllOptions = {}): Pr
   if (verbose && effectiveConcurrency > 1) {
     console.log("check:all — verbose mode forces concurrency=1");
     effectiveConcurrency = 1;
+  }
+
+  if (effectiveConcurrency === 1) {
+    return runCheckAll(ctx, { ...opts, concurrency: 1 });
   }
 
   const results: GateResult[] = [];

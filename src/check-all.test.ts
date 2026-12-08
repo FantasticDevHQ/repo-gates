@@ -402,6 +402,44 @@ if (gate === "big-pass") {
       }
     });
   });
+
+  it("handles >1 MiB on both streams through runCheckAllAsync with concurrency > 1", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "repo-gates-big-async-"));
+    const tmp = join(dir, "tmp");
+    const prevTmp = process.env.TMPDIR;
+    const io = capture();
+    try {
+      mkdirSync(tmp);
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: {} }));
+      writeFileSync(join(dir, "gate.mjs"), GATE_SCRIPT);
+      process.env.TMPDIR = tmp;
+      const ctx = {
+        repoRoot: dir,
+        config: {
+          ...DEFAULT_CONFIG,
+          runner: `${process.execPath} ${join(dir, "gate.mjs")}`,
+          gates: [
+            { name: "big-pass", conditional: false },
+            { name: "big-fail", conditional: false },
+          ],
+        },
+      };
+      expect(await runCheckAllAsync(ctx, { concurrency: 2 })).toBe(1);
+      expect(io.out()).toMatch(/✓ big-pass/);
+      expect(io.out()).toMatch(/✗ big-fail/);
+      const err = io.err();
+      expect(err).toContain("web:test:  FAIL  src/huge.test.ts > breaks");
+      expect(err).toContain("@acme/ui:typecheck: src/a.ts(1,1): error TS2322: bad");
+      expect(err).toContain("↳ exited with code 3");
+      expect(err).not.toMatch(/ENOBUFS/);
+      expect(readdirSync(tmp)).toEqual([]);
+    } finally {
+      io.restore();
+      if (prevTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmp;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("parseCheckAllArgs", () => {
@@ -771,5 +809,24 @@ if (gate === "peer-a" || gate === "peer-b") {
         io.restore();
       }
     });
+  });
+
+  it("rejects duplicate gate names in the manifest before running", async () => {
+    await withParallelRepo(
+      [
+        { name: "fast-pass", conditional: false },
+        { name: "fast-pass", conditional: false },
+      ],
+      async (ctx) => {
+        const io = capture();
+        try {
+          expect(runCheckAll(ctx)).toBe(1);
+          expect(io.err()).toMatch(/duplicate gate name\(s\) in manifest: fast-pass/);
+          expect(await runCheckAllAsync(ctx, { concurrency: 2 })).toBe(1);
+        } finally {
+          io.restore();
+        }
+      },
+    );
   });
 });
