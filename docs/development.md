@@ -16,3 +16,7 @@ The canonical `Repository quality gates` job requires the existing `build` job t
 
 See [npm publishing and recovery](npm-release-recovery.md) for the approved
 publishing runner exception, verification requirements and existing-tag recovery.
+
+## Packed package verification
+
+After `check:all`, the CI `build` job packs the package and runs `scripts/verify-packed-package.mjs`: it checks the tarball manifest and file list, installs the tarball into a private temporary consumer, imports every declared export, runs the `repo-gates` executable, and drives `check-all` through large-output, carriage-return and unreadable-capture scenarios plus mutant negative controls. A newly declared export fails until it is added to `EXPORT_EXPECTATIONS`. The tarball, `provenance.json` (checkout commit, PR head and digests) and the pack and smoke logs are uploaded for 14 days as `repo-gates-<version>-head-<pr head>-checkout-<checkout commit>`. The release workflow rebuilds before publishing, so this tarball is pre-publication evidence, not the published bytes.
