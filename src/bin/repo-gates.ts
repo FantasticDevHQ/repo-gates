@@ -7,7 +7,7 @@
  * insensitively (`argv.includes`), matching those entries.
  */
 import { runBundleSize } from "../bundle-size.ts";
-import { runCheckAll } from "../check-all.ts";
+import { parseCheckAllArgs, runCheckAllAsync } from "../check-all.ts";
 import { runCiParity } from "../ci-parity.ts";
 import { runCircularImports } from "../circular-imports.ts";
 import { loadContext } from "../config.ts";
@@ -29,7 +29,8 @@ const USAGE = `repo-gates — config-driven repo quality gates
 Usage: repo-gates <command> [options]
 
 Commands:
-  check-all [--bail]        Run the whole gate manifest (quiet; --bail stops at first fail)
+  check-all [--bail] [--group <g>] [--only <g>] [--exclude <g>] [--concurrency <n> | -j <n>]
+                            Run the gate manifest (or a filtered subset); opt-in concurrency (default 1)
   check-size [--init]       Per-file line-count ratchet (--init seeds baselines)
   check-debt [--init]       Debt-marker (TODO/FIXME) ratchet (--init seeds the allowlist)
   check-circular [--init]   Circular-import ratchet (--init seeds the allowlist)
@@ -67,12 +68,16 @@ if (cmd === "init") {
 } else {
   const ctx = loadContext();
   switch (cmd) {
-    case "check-all":
-      process.exitCode = runCheckAll(ctx, {
-        verbose: process.env.CHECK_ALL_VERBOSE === "1",
-        bail: has("--bail"),
-      });
+    case "check-all": {
+      const parsed = parseCheckAllArgs(argv.slice(1), process.env);
+      if (parsed.error) {
+        console.error(parsed.error);
+        process.exitCode = 1;
+      } else {
+        process.exitCode = await runCheckAllAsync(ctx, parsed.options);
+      }
       break;
+    }
     case "check-size":
       process.exitCode = runFileSizes(ctx, has("--init"));
       break;

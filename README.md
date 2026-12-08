@@ -113,7 +113,7 @@ The gates:
 
 | Command             | What it does                                                                                                                                                                                                                            |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check-all`         | Runs the whole manifest quietly: aligned `✓/✗ gate (N.Ns)`, a tally, and parsed failure signatures (never the full log) plus how each failing gate ended (exit code, signal or spawn error). Gate output goes to a private (mode 0600) temp file and is digested with bounded memory, so a gate may print any amount; the temp file itself grows with the gate's output (disk is not bounded) and is removed when the gate finishes, but not if `check-all` is killed mid-gate. ANSI colours, carriage-return redraws and turbo `pkg:task:` prefixes are normalized before matching; more than 50 signatures or 100 scores are reported as an omitted count. On success prints a compact `Scores:` block. `--bail` stops at the first failure; `CHECK_ALL_VERBOSE=1` streams everything. |
+| `check-all`         | Runs the whole manifest (or a filtered subset) quietly: aligned `✓/✗ gate (N.Ns)`, a tally, and parsed failure signatures (never the full log) plus how each failing gate ended (exit code, signal or spawn error). Gate output goes to a private (mode 0600) temp file and is digested with bounded memory, so a gate may print any amount; the temp file itself grows with the gate's output (disk is not bounded) and is removed when the gate finishes, but not if `check-all` is killed mid-gate. ANSI colours, carriage-return redraws and turbo `pkg:task:` prefixes are normalized before matching; more than 50 signatures or 100 scores are reported as an omitted count. On success prints a compact `Scores:` block. Supports `--bail`, `--group <name>`, `--only <gates>`, `--exclude <gates>`, `--concurrency <n>` / `-j <n>` (or `CHECK_ALL_CONCURRENCY`, default `1`, respecting `dependsOn`), and `CHECK_ALL_VERBOSE=1` (forces concurrency `1`). |
 | `check-ci-parity`   | Fails when a `pnpm run <gate>` in `.github/workflows/ci*.yml` isn't reachable from `check-all` — kills CI/local drift.                                                                                                                     |
 | `check-size`        | Per-file line ceiling; large files are grandfathered and may only shrink. `--init` seeds baselines.                                                                                                                                       |
 | `check-debt`        | `TODO/FIXME/HACK/XXX` must carry a tracker ref (`ABC-123` / `#123` / URL) or be allowlisted. `--init` seeds the allowlist.                                                                                                                 |
@@ -543,6 +543,29 @@ Run the battery as one job step (Node ≥ 18, deps installed):
 ```yaml
 - run: pnpm exec repo-gates check-all
 ```
+
+For larger repositories, tag gates with optional `group` (and `dependsOn` for ordering) in `repo-gates.config.json` and fan `check-all` out across parallel CI jobs — keeping one manifest and satisfying `check-ci-parity`:
+
+```json
+{
+  "gates": [
+    { "name": "lint", "conditional": false, "group": "static" },
+    { "name": "typecheck", "conditional": false, "group": "static" },
+    { "name": "test", "conditional": false, "group": "tests" },
+    { "name": "check:coverage", "conditional": true, "group": "tests", "dependsOn": ["test"] }
+  ]
+}
+```
+
+```yaml
+strategy:
+  matrix:
+    group: [static, tests]
+steps:
+  - run: pnpm run check:all --group ${{ matrix.group }} --bail
+```
+
+You can also run independent gates concurrently inside a single job or locally with `--concurrency <n>` / `-j <n>` (or `CHECK_ALL_CONCURRENCY=<n>`, default `1`), or narrow a run with `--only <a,b>` / `--exclude <a,b>`. When `dependsOn` is set, dependents wait for their prerequisites (and are skipped if a prerequisite fails); dependencies outside the selected subset are ignored so CI groups can run independently.
 
 Keep the CI workflow and the `check-all` manifest in lock-step with
 `repo-gates check-ci-parity`.
