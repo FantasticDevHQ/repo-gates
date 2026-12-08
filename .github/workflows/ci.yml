@@ -27,6 +27,9 @@ jobs:
           cache: pnpm
 
       - name: Validate actual PR metadata (read-only)
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verify-pr-metadata.mjs
 
       - name: Install dependencies
