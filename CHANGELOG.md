@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/FantasticDevHQ/repo-gates/compare/v0.4.2...v0.5.0) (2026-12-08)
+
+
+### Features
+
+* **check-all:** FORG-196 support CI gate groups, filters, and opt-in concurrency ([#47](https://github.com/FantasticDevHQ/repo-gates/issues/47)) ([4facb6b](https://github.com/FantasticDevHQ/repo-gates/commit/4facb6bb2e0b15ecc61ce3efa5dd882e586e86f9))
+
+
+### Continuous Integration
+
+* **standards:** FORG-193 restore trusted PR standard runs and pin them with tests ([#44](https://github.com/FantasticDevHQ/repo-gates/issues/44)) ([5e379db](https://github.com/FantasticDevHQ/repo-gates/commit/5e379db3d9caf0aaf6d3ba563678961de2fd9a22))
+
 ## [0.4.2](https://github.com/FantasticDevHQ/repo-gates/compare/v0.4.1...v0.4.2) (2026-12-08)
 
 
