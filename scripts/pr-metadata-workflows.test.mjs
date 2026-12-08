@@ -1,4 +1,4 @@
-// FORG-193: the two pull_request_target workflows that an Actions policy would
+// FORG-193: the two pull_request_target workflows that the Actions policies
 // admit (FORG-195) must keep running trusted code only, and the base-branch
 // enforcer must keep this repository's acceptance-checklist rule.
 import assert from "node:assert/strict";
