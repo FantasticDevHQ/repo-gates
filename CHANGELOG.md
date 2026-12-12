@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/FantasticDevHQ/repo-gates/compare/v0.5.0...v0.5.1) (2026-12-12)
+
+
+### Continuous Integration
+
+* **security:** OSS-91 harden contributor workflow ownership ([#48](https://github.com/FantasticDevHQ/repo-gates/issues/48)) ([e9a47e0](https://github.com/FantasticDevHQ/repo-gates/commit/e9a47e018e77e593235bbc8a3f779c5739dfab57))
+
 ## [0.5.0](https://github.com/FantasticDevHQ/repo-gates/compare/v0.4.2...v0.5.0) (2026-12-08)
 
 
