@@ -21,6 +21,7 @@ permissions:
 
 jobs:
   release-please:
+    environment: release-automation
     if: github.ref == 'refs/heads/main' && inputs.release_tag == ''
     runs-on: ubicloud-standard-2-ubuntu-2404
     permissions:
