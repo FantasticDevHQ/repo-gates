@@ -1,5 +1,5 @@
 // FORG-193: the two pull_request_target workflows that the Actions policies
-// admit (FORG-195) must keep running trusted code only, and the base-branch
+// admit (FORG-195) must keep running trusted code only, and the protected-default-branch
 // enforcer must keep this repository's acceptance-checklist rule.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -15,7 +15,7 @@ const workflows = Object.fromEntries(
 
 const TRUSTED = {
   "pr-standard.yml": {
-    checkout: /ref: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.sha \}\}\n/g,
+    checkout: /ref: refs\/heads\/\$\{\{ github\.event\.repository\.default_branch \}\}\n/g,
     command: "node scripts/enforce-pr-standard.mjs",
     writes: ["issues", "pull-requests", "statuses"],
   },
@@ -58,7 +58,9 @@ test("the contract rejects unsafe pull_request_target changes", () => {
   const rerun = workflows["pr-standard-rerun.yml"];
   const cases = [
     ["another workflow", "extra.yml", base, /unexpected/],
-    ["head checkout", "pr-standard.yml", base.replace("pull_request.base.sha", "pull_request.head.sha"), /head/],
+    ["head checkout", "pr-standard.yml", base.replace("refs/heads/${{ github.event.repository.default_branch }}", "${{ github.event.pull_request.head.sha }}"), /head/],
+    ["PR-selected base checkout", "pr-standard.yml", base.replace("refs/heads/${{ github.event.repository.default_branch }}", "${{ github.event.pull_request.base.sha || github.sha }}"), /untrusted/],
+    ["implicit checkout", "pr-standard.yml", base.replace(/ref: refs\/heads\/.*\n/, ""), /untrusted/],
     ["default checkout", "pr-standard-rerun.yml", rerun.replace("repository: FantasticDevHQ/.github", "fetch-depth: 1"), /untrusted/],
     ["extra command", "pr-standard.yml", base.replace("node scripts/enforce-pr-standard.mjs", "pnpm install"), /runs pnpm/],
     ["write contents", "pr-standard.yml", base.replace("contents: read", "contents: write"), /contents: write/],
