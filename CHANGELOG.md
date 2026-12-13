@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/FantasticDevHQ/repo-gates/compare/v0.5.1...v0.5.2) (2026-12-12)
+
+
+### Continuous Integration
+
+* **security:** OSS-102 isolate release App credentials ([#50](https://github.com/FantasticDevHQ/repo-gates/issues/50)) ([9500f92](https://github.com/FantasticDevHQ/repo-gates/commit/9500f92509cc303dbacc6a68cc71d971046fc639))
+
 ## [0.5.1](https://github.com/FantasticDevHQ/repo-gates/compare/v0.5.0...v0.5.1) (2026-12-12)
 
 
