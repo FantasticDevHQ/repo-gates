@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.3](https://github.com/FantasticDevHQ/repo-gates/compare/v0.5.2...v0.5.3) (2026-12-13)
+
+
+### Continuous Integration
+
+* **security:** OSS-110 add read-only release credential verification ([#52](https://github.com/FantasticDevHQ/repo-gates/issues/52)) ([8cf8cbe](https://github.com/FantasticDevHQ/repo-gates/commit/8cf8cbeb8ca3d851318e4848ee9663355f08d003))
+
 ## [0.5.2](https://github.com/FantasticDevHQ/repo-gates/compare/v0.5.1...v0.5.2) (2026-12-12)
 
 
