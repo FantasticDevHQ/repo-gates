@@ -10,10 +10,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
-    runs-on: ubicloud-standard-2-ubuntu-2404
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Runner identity
         run: echo "Runner $RUNNER_NAME ($RUNNER_OS/$RUNNER_ARCH)"
@@ -71,13 +75,13 @@ jobs:
             ${{ runner.temp }}/repo-gates-pack/pack.log
             ${{ runner.temp }}/repo-gates-pack/smoke.log
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   repository-quality-gates:
     name: Repository quality gates
     needs: [build]
     if: ${{ always() }}
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require all repository checks to succeed

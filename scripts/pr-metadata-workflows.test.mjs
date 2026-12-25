@@ -42,7 +42,7 @@ function violations(name, source) {
   for (const [, scope] of yaml.matchAll(/^\s+([\w-]+): write$/gm))
     if (!trusted.writes.includes(scope)) found.push(`grants ${scope}: write`);
   for (const [, runner] of yaml.matchAll(/runs-on: (\S+)/g))
-    if (!runner.startsWith("ubicloud-")) found.push(`runs on ${runner}`);
+    if (runner !== "ubuntu-24.04") found.push(`runs on ${runner}`);
   return found;
 }
 
@@ -64,7 +64,7 @@ test("the contract rejects unsafe pull_request_target changes", () => {
     ["default checkout", "pr-standard-rerun.yml", rerun.replace("repository: FantasticDevHQ/.github", "fetch-depth: 1"), /untrusted/],
     ["extra command", "pr-standard.yml", base.replace("node scripts/enforce-pr-standard.mjs", "pnpm install"), /runs pnpm/],
     ["write contents", "pr-standard.yml", base.replace("contents: read", "contents: write"), /contents: write/],
-    ["hosted runner", "pr-standard-rerun.yml", rerun.replace(/runs-on: \S+/, "runs-on: ubuntu-latest"), /ubuntu-latest/],
+    ["unpinned runner", "pr-standard-rerun.yml", rerun.replace(/runs-on: \S+/, "runs-on: ubuntu-latest"), /ubuntu-latest/],
   ];
   for (const [label, name, source, expected] of cases)
     assert.match(violations(name, source).join("\n"), expected, label);
