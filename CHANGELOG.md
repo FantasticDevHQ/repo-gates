@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.4](https://github.com/FantasticDevHQ/repo-gates/compare/v0.5.3...v0.5.4) (2026-12-25)
+
+
+### Continuous Integration
+
+* **runners:** switch public OSS workflows to ubuntu-24.04 and add CI guardrails ([#54](https://github.com/FantasticDevHQ/repo-gates/issues/54)) ([5f995dd](https://github.com/FantasticDevHQ/repo-gates/commit/5f995dd588fe02a55b3db0305bb3548d3b83d233))
+
 ## [0.5.3](https://github.com/FantasticDevHQ/repo-gates/compare/v0.5.2...v0.5.3) (2026-12-13)
 
 
