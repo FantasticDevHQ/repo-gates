@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.5](https://github.com/FantasticDevHQ/repo-gates/compare/v0.5.4...v0.5.5) (2026-12-28)
+
+
+### Maintenance
+
+* **deps:** bump semver ([f8a6007](https://github.com/FantasticDevHQ/repo-gates/commit/f8a60077e567ea13f190dffc4731919ab167f7d0))
+* **deps:** bump semver from 7.8.5 to 7.8.6 in the production-dependencies group across 1 directory ([#57](https://github.com/FantasticDevHQ/repo-gates/issues/57)) ([f8a6007](https://github.com/FantasticDevHQ/repo-gates/commit/f8a60077e567ea13f190dffc4731919ab167f7d0))
+* **deps:** bump the development-dependencies group across 1 directory with 4 updates ([#58](https://github.com/FantasticDevHQ/repo-gates/issues/58)) ([0f0f8b8](https://github.com/FantasticDevHQ/repo-gates/commit/0f0f8b8b60a5e54bbfbf5444b8a78a5fc3897134))
+
+
+### Continuous Integration
+
+* **deps:** bump the github-actions group with 3 updates ([#56](https://github.com/FantasticDevHQ/repo-gates/issues/56)) ([bf51c10](https://github.com/FantasticDevHQ/repo-gates/commit/bf51c106f88f01eea2f6380769121f9df6bdcbf5))
+
 ## [0.5.4](https://github.com/FantasticDevHQ/repo-gates/compare/v0.5.3...v0.5.4) (2026-12-25)
 
 
